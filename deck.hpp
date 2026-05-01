@@ -3,10 +3,11 @@
 #include <cstdint>
 #include <vector>
 #include <numeric>
-#include <boost/rational.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
-using BigInt = boost::multiprecision::cpp_int;
-using Rational = boost::rational<BigInt>;
+#include "bigint.hpp"
+#include "rational/rational.h"
+using BigInt = bigint::bigint<bigint::BitWidth{128}, bigint::Signedness::Signed>;
+using BiggerInt = bigint::bigint<bigint::BitWidth{256}, bigint::Signedness::Signed>;
+using Rational = RationalT<BigInt, BiggerInt>;
 
 struct deck {
     std::array<uint8_t, 10> cards;
@@ -35,6 +36,13 @@ struct pull {
 
 inline std::vector<pull> pull_random(deck d) {
     std::vector<pull> pulls;
+    const auto acc=[](deck cards){
+        Rational ac;
+        for(auto&card:cards.cards) {
+            ac = Rational(ac) + Rational((int)card);
+        }
+        return ac;
+    };
     for(auto i{0uz}; i < d.cards.size(); ++i) {
         auto card_count = d.cards[i];
         if(card_count == 0) {
@@ -43,7 +51,7 @@ inline std::vector<pull> pull_random(deck d) {
         auto cards_copy = d.cards;
         cards_copy[i] -= 1;
         pull p = pull{
-            .prob = Rational(card_count) / std::accumulate(d.cards.begin(), d.cards.end(), Rational(0)),
+            .prob = Rational((int)card_count) / acc(d),
             .card = uint8_t(i)
         };
 

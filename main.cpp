@@ -101,7 +101,7 @@ const char* action_to_str(action a) {
 
 inline static Rational dealer_rollout(deck cards, uint8_t dealer_card, int value) {
     if(value > 21) 
-        return -1;
+        return Rational(-1,1);
     
     const auto recurse = [](this auto& self, deck &cards, std::vector<uint8_t> &dealer_hand, int value) -> Rational {
         auto pulls = pull_random(cards);
@@ -116,7 +116,7 @@ inline static Rational dealer_rollout(deck cards, uint8_t dealer_card, int value
                 if(dealer_hand_value > value and dealer_hand_value <= 21) {
                     EVs.push_back(-pull.prob);
                 } else if(dealer_hand_value == value) {
-                    EVs.push_back(0);
+                    EVs.push_back(Rational(0,1));
                 } else {
                     EVs.push_back(pull.prob);
                 }
@@ -127,7 +127,7 @@ inline static Rational dealer_rollout(deck cards, uint8_t dealer_card, int value
             cards.cards[pull.card] += 1;
             dealer_hand.resize(dealer_hand.size()-1);
         }
-        return std::accumulate(EVs.begin(), EVs.end(), Rational(0));
+        return std::accumulate(EVs.begin(), EVs.end(), Rational(0,1));
     };
 
     auto dealer_hand = std::vector{dealer_card};
@@ -139,11 +139,11 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
     Rational stand_payoff = dealer_rollout(cards, dealer_card, hand_value(hand));
     if(hand.size() == 2) {
         if(hand[0] == 0 and hand[1] == 9)
-            stand_payoff = stand_payoff*Rational(3,2);
+            stand_payoff = stand_payoff * Rational(3,2);
     }
 
     // hit action
-    Rational hit_payoff = 0;
+    Rational hit_payoff(0,1);
     auto pulls = pull_random(cards);
     for(auto pull : pulls) {
         cards.cards[pull.card] -= 1;
@@ -160,9 +160,9 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
     }
 
     // double down action
-    Rational double_down_payoff = -100;
+    Rational double_down_payoff(-100,1);
     if(hand.size() == 2){
-        double_down_payoff = 0;
+        double_down_payoff = Rational(0,1);
         for(auto pull : pulls) {
             cards.cards[pull.card] -= 1;
             hand.push_back(pull.card);
@@ -174,7 +174,7 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
             hand.resize(hand.size()-1);
             cards.cards[pull.card] += 1;
         }
-        double_down_payoff *= 2;
+        double_down_payoff *= Rational(2,1);
     }
 
     // split if possible
@@ -199,7 +199,7 @@ int main() {
     std::vector<Rational> EVs;
     std::vector<Rational> probs;
     int loop_counter = 0;
-    deck cards(6);
+    deck cards(1);
     const auto hand0_pulls = pull_random(cards);
     for(const auto& pull0 : hand0_pulls) {
         cards.cards[pull0.card] -= 1;  
