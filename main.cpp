@@ -6,6 +6,12 @@
 #include <ranges>
 #include <fstream>
 #include <format>
+#include <execution>
+#include <print>
+#include <thread>
+
+constexpr int deck_size = 8;
+
 
 inline static bool is_valid_card(char card) {
     switch(card) {
@@ -50,11 +56,7 @@ inline static size_t card_to_index(char card) {
     throw std::runtime_error("bad card index");
 }
 
-inline static int card_value(uint8_t card) {
-    return card+1;
-}
-
-inline static int hand_value(const std::vector<uint8_t>&hand) {
+inline static std::pair<int,bool> hand_value(const std::vector<uint8_t>&hand) {
     int total = 0;
     int num_aces = 0;
 
@@ -67,15 +69,15 @@ inline static int hand_value(const std::vector<uint8_t>&hand) {
             total += card_value(card);
         }
     }
-    if (num_aces == 0) return total;
+    if (num_aces == 0) return {total, false};
 
     auto highAceTotal = total + 11 + num_aces - 1;
     auto lowAceTotal = total + num_aces;
 
     if (highAceTotal > 21) 
-        return lowAceTotal;
+        return {lowAceTotal, true};
 
-    return highAceTotal;
+    return {highAceTotal, false};
 }
 
 enum class action {
@@ -99,35 +101,56 @@ const char* action_to_str(action a) {
     throw std::runtime_error("bad action converted to str");
 }
 
+template<auto puller = pull_random>
 inline static Rational dealer_rollout(deck cards, uint8_t dealer_card, int value) {
-    if(value > 21) 
-        return Rational(-1,1);
-    
     const auto recurse = [](this auto& self, deck &cards, std::vector<uint8_t> &dealer_hand, int value) -> Rational {
-        auto pulls = pull_random(cards);
-
+        if(value > 21)
+            return Rational(-1,1,true);
+        auto [dealer_value, is_soft] = hand_value(dealer_hand);
+        auto pulls = puller(cards, dealer_value);
+        // auto pulls2 = pull_random2(cards, dealer_value);
+        // if(std::ranges::mismatch(std::views::take(pulls2, pulls2.size()-1), pulls).in2 != (pulls.begin() + (pulls2.size()-1))) {
+        //     std::cout << std::endl << std::endl << std::endl;
+        //     for(auto&p:pulls) {
+        //         std::cout << p.prob << " " << int(p.card) << std::endl;
+        //     }
+        //     std::cout << std::endl;
+        //     for(auto&p:pulls2) {
+        //         std::cout << p.prob << " " << int(p.card) << std::endl;
+        //     }
+        // }
         std::vector<Rational> EVs;
         for(auto pull : pulls) {
+            if(pull.card == 100) {
+                EVs.emplace_back(pull.prob);
+                continue;
+            }
             cards.cards[pull.card] -= 1;
             dealer_hand.push_back(pull.card);
-            auto dealer_hand_value = hand_value(dealer_hand);
+            auto [dealer_hand_value,is_soft] = hand_value(dealer_hand);
 
-            if(dealer_hand_value >= 17) {
-                if(dealer_hand_value > value and dealer_hand_value <= 21) {
-                    EVs.push_back(-pull.prob);
+            if (dealer_hand_value == 17 and is_soft) {
+                EVs.emplace_back(pull.prob * self(cards, dealer_hand, value));
+            } else if(dealer_hand_value >= 17 and dealer_hand_value <= 21) {
+                if(dealer_hand_value > value) {
+                    EVs.emplace_back(-pull.prob);
                 } else if(dealer_hand_value == value) {
-                    EVs.push_back(Rational(0,1));
+                    // apparently this is a loss?
+                    EVs.emplace_back(-pull.prob);
+                    // i used to do something normal
+                    //EVs.emplace_back(0,1, true);
                 } else {
-                    EVs.push_back(pull.prob);
+                    EVs.emplace_back(pull.prob);
                 }
+            } else if(dealer_hand_value > 21) {
+                EVs.emplace_back(pull.prob);
             } else {
-                auto ev = pull.prob * self(cards, dealer_hand, value);
-                EVs.push_back(ev);
+                EVs.emplace_back(pull.prob * self(cards, dealer_hand, value));
             }
             cards.cards[pull.card] += 1;
             dealer_hand.resize(dealer_hand.size()-1);
         }
-        return std::accumulate(EVs.begin(), EVs.end(), Rational(0,1));
+        return std::accumulate(EVs.begin(), EVs.end(), Rational(0,1,true));
     };
 
     auto dealer_hand = std::vector{dealer_card};
@@ -136,20 +159,27 @@ inline static Rational dealer_rollout(deck cards, uint8_t dealer_card, int value
 }
 
 inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand, uint8_t dealer_card, deck cards) {
-    Rational stand_payoff = dealer_rollout(cards, dealer_card, hand_value(hand));
+    const auto [current_hand_value, is_soft] = hand_value(hand);
+    Rational stand_payoff = dealer_rollout(cards, dealer_card, current_hand_value);
+    // Rational stand_payoff2 = dealer_rollout<pull_random2>(cards, dealer_card, current_hand_value);
+    stand_payoff.reduce();
+    // stand_payoff2.reduce();
+    // if(stand_payoff != stand_payoff2)
+    //     throw std::runtime_error("payoff1 wasnt the same for payoff2, wtf");
+    // apparently in this version if you have a natural blackjack you get paid no matter what, weird
     if(hand.size() == 2) {
         if(hand[0] == 0 and hand[1] == 9)
-            stand_payoff = stand_payoff * Rational(3,2);
+            return {Rational(1,1,true), action::stand};
     }
 
     // hit action
-    Rational hit_payoff(0,1);
-    auto pulls = pull_random(cards);
+    Rational hit_payoff(0,1, true);
+    auto pulls = pull_random(cards, current_hand_value);
     for(auto pull : pulls) {
         cards.cards[pull.card] -= 1;
         hand.push_back(pull.card);
-        
-        if(hand_value(hand) > 21) {
+        auto [h_hand_value, h_is_soft] = hand_value(hand);
+        if(h_hand_value > 21) {
             hit_payoff += -pull.prob;
         } else {
             hit_payoff += pull.prob * expecti_max(hand, dealer_card, cards).first;
@@ -160,21 +190,22 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
     }
 
     // double down action
-    Rational double_down_payoff(-100,1);
-    if(hand.size() == 2){
-        double_down_payoff = Rational(0,1);
+    Rational double_down_payoff(-100,1, true);
+    if(hand.size() == 2) {
+        double_down_payoff = Rational(0,1, true);
         for(auto pull : pulls) {
             cards.cards[pull.card] -= 1;
             hand.push_back(pull.card);
-            if(hand_value(hand) > 21) {
-                double_down_payoff += -pull.prob;
+            auto [dd_hand_value, dd_is_soft] = hand_value(hand);
+            if(dd_hand_value > 21) {
+                double_down_payoff -= pull.prob;
             } else {
-                double_down_payoff += pull.prob * dealer_rollout(cards, dealer_card, hand_value(hand));
+                double_down_payoff += pull.prob * dealer_rollout(cards, dealer_card, dd_hand_value);
             }
-            hand.resize(hand.size()-1);
+            hand.resize(hand.size() - 1);
             cards.cards[pull.card] += 1;
         }
-        double_down_payoff *= Rational(2,1);
+        double_down_payoff *= Rational(2,1, true);
     }
 
     // split if possible
@@ -184,50 +215,89 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
     //     Rational payoff1 = expecti_max(left_hand, dealer_card, cards);
     //     Rational payoff2 = expecti_max(right_hand, dealer_card, cards);
     // }
+    stand_payoff.reduce();
+    hit_payoff.reduce();
+    double_down_payoff.reduce();
+    constexpr std::array actions = {action::stand, action::hit, action::double_down};
+    const std::array payoffs = {stand_payoff,hit_payoff,double_down_payoff};
+    const auto payoff_ptr = std::ranges::min_element(payoffs, std::ranges::greater{});
+    const auto payoff_index = std::ranges::distance(payoffs.begin(), payoff_ptr);
 
-    auto biggest_ev = std::ranges::max({stand_payoff,hit_payoff,double_down_payoff});
-    if(biggest_ev == stand_payoff) {
-        return std::make_pair(biggest_ev, action::stand);
-    } else if(biggest_ev == hit_payoff) {
-        return std::make_pair(biggest_ev, action::hit);
-    } else 
-        return std::make_pair(biggest_ev, action::double_down);
+    // std::cout << stand_payoff << " " << hit_payoff << " " << double_down_payoff << std::endl;
+
+    return std::make_pair(payoffs[payoff_index], actions[payoff_index]);
 }
 
-int main() {
-    // 550 loops
-    std::vector<Rational> EVs;
-    std::vector<Rational> probs;
-    int loop_counter = 0;
-    deck cards(1);
-    const auto hand0_pulls = pull_random(cards);
-    for(const auto& pull0 : hand0_pulls) {
-        cards.cards[pull0.card] -= 1;  
-        const auto hand1_pulls = pull_random(cards);
+int main() try {
+    std::vector<std::vector<action>> global_actions;
+    std::vector<std::vector<Rational>> global_EVs;
+    std::vector<std::vector<Rational>> global_probs;
+    std::vector<std::vector<std::array<uint8_t,3>>> global_vcards;
 
-        for(const auto& pull1 : hand1_pulls) {
-            cards.cards[pull1.card] -= 1;
-            const auto dealer_pulls = pull_random(cards);
-            for(const auto& dealer_pull : dealer_pulls) {
-                cards.cards[dealer_pull.card] -= 1;
-                auto hand = std::vector<uint8_t>{pull0.card, pull1.card};
-                
-                const auto ev = expecti_max(hand, dealer_pull.card, cards);
-                EVs.push_back(ev.first);
-                probs.push_back(pull0.prob * pull1.prob * dealer_pull.prob);
+    deck global_cards(deck_size);
+    const auto hand0_pulls = pull_random(global_cards, 0);
 
-                std::cout << "finished " << loop_counter << std::endl;
-                loop_counter++;
-                cards.cards[dealer_pull.card] += 1;
+    global_EVs.resize(hand0_pulls.size());
+    global_probs.resize(hand0_pulls.size());
+    global_vcards.resize(hand0_pulls.size());
+    global_actions.resize(hand0_pulls.size());
+    
+    std::vector<std::size_t> idicies;
+    for(auto i : std::views::iota(0uz, hand0_pulls.size())) {
+        idicies.push_back(i);
+    }
+    std::vector<std::jthread> workers;
+    std::cout << "computing..." << std::endl;
+    for(size_t i :idicies) {
+        workers.push_back(std::jthread([&](size_t i) {
+            deck cards(deck_size);
+            std::vector<Rational> EVs;
+            std::vector<action> actions;
+            std::vector<Rational> probs;
+            std::vector<std::array<uint8_t,3>> vcards;
+            const pull& pull0 = hand0_pulls[i];
+            cards.cards[pull0.card] -= 1;  
+            const auto hand1_pulls = pull_random(cards, 0);
+
+            for(const auto& pull1 : hand1_pulls) {
+                cards.cards[pull1.card] -= 1;
+                const auto dealer_pulls = pull_random(cards, 0);
+                for(const auto& dealer_pull : dealer_pulls) {
+                    cards.cards[dealer_pull.card] -= 1;
+                    auto hand = std::vector<uint8_t>{pull0.card, pull1.card};
+                    
+                    const auto ev = expecti_max(hand, dealer_pull.card, cards);
+                    EVs.push_back(ev.first);
+                    actions.push_back(ev.second);
+                    probs.push_back(pull0.prob * pull1.prob * dealer_pull.prob);
+                    vcards.push_back({pull0.card, pull1.card, dealer_pull.card});
+
+                    
+                    cards.cards[dealer_pull.card] += 1;
+                }
+                cards.cards[pull1.card] += 1;
             }
-            cards.cards[pull1.card] += 1;
+            cards.cards[pull0.card] += 1;
+            global_EVs[i] = std::move(EVs);
+            global_probs[i] = std::move(probs);
+            global_vcards[i] = vcards;
+            global_actions[i] = actions;
+
+            std::cout << "finished " << i << std::endl;
+        },i));
+    }
+    for(auto& worker:workers) 
+        worker.join();
+    std::ofstream out("8deck.txt");
+    for(const auto&[evs, probs,vcards, actions] : std::ranges::views::zip(global_EVs, global_probs,global_vcards, global_actions)) {
+        for(const auto&[ev, prob,cards, action] : std::ranges::views::zip(evs, probs,vcards, actions)) {
+            ev.reduce();
+            out << int(cards[0]) << " " << int(cards[1]) << " " << int(cards[2]) << " " << " " << action_to_str(action) << " " << ev << " " << prob << std::endl;
         }
-        cards.cards[pull0.card] += 1;  
     }
-    std::ofstream out("out.txt");
-    for(const auto&[ev, prob] : std::ranges::views::zip(EVs, probs)){
-        out << ev << " " << prob << std::endl;
-    }
+    return 0;
+} catch(std::exception&err) {
+    std::cout << err.what() << std::endl;
     return 0;
 }
 
@@ -273,7 +343,7 @@ int mains() {
         return 1;
     }
     
-    deck cards(6);
+    deck cards(deck_size);
     auto hand = std::vector<uint8_t>{};
 
     for(auto card : our_cards) {
@@ -290,8 +360,24 @@ int mains() {
 
     cards.cards[dealeri] -= 1;
 
+    // auto ev = dealer_rollout(cards, dealeri, hand_value(hand));
+    // std::cout << ev << std::endl;
     
     auto ev = expecti_max(hand, dealeri, cards);
-    std::cout << action_to_str(ev.second) << " " << ev.first << " %" << std::endl;
+    ev.first.reduce();
+    std::cout << action_to_str(ev.second) << " " << ev.first << " " << ev.first.toDouble() <<  " %" << std::endl;
+    
+    return 0;
+}
+int maintest() {
+    auto cards = deck({4,4,3,4,4,4,4,4,4,14});
+    std::vector<uint8_t> hand = {9, 9};
+    auto [hv,is] = hand_value(hand);
+    Rational stand_payoff = dealer_rollout(cards, 2, hv);
+    Rational stand_payoff2 = dealer_rollout<pull_random2>(cards, 2, hv);
+    stand_payoff.reduce();
+    stand_payoff2.reduce();
+    if(stand_payoff != stand_payoff2)
+        throw std::runtime_error("payoff1 wasnt the same for payoff2, wtf");
     return 0;
 }
