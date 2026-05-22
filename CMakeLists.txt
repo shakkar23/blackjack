@@ -18,4 +18,5 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(WideInteger )
 target_link_libraries(blackjack PRIVATE WideInteger)
 set_target_properties(blackjack PROPERTIES CXX_STANDARD 23)
-target_compile_options(blackjack PRIVATE -march=native)
+target_compile_options(blackjack PRIVATE "-march=native" "-fno-omit-frame-pointer")
+

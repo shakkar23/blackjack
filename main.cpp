@@ -1,4 +1,5 @@
 #include "deck.hpp"
+#include "static_vector.hpp"
 
 #include <iostream>
 #include <iomanip>
@@ -9,9 +10,12 @@
 #include <execution>
 #include <print>
 #include <thread>
+#include <cassert>
+#include <bitset>
 
 constexpr int deck_size = 8;
-
+constexpr std::size_t n_ranks = 13;
+constexpr std::size_t n_suits = 4;
 
 inline static bool is_valid_card(char card) {
     switch(card) {
@@ -30,6 +34,7 @@ inline static bool is_valid_card(char card) {
             return false;
     }
 }
+
 inline static size_t card_to_index(char card) {
     switch(card) {
         case 'a':
@@ -52,8 +57,32 @@ inline static size_t card_to_index(char card) {
             return 8;
         case '0':
             return 9;
+        case 'j':
+            return 10;
+        case 'q':
+            return 11;
+        case 'k':
+            return 12;
+        default:
+            break;
     }
-    throw std::runtime_error("bad card index");
+    throw std::runtime_error(std::string("bad card index") + card);
+}
+
+inline static size_t suit_to_index(char suit) {
+    switch(suit) {
+        case 's':
+            return 0;
+        case 'c':
+            return 1;
+        case 'h':
+            return 2;
+        case 'd':
+            return 3;
+        default:
+            break;
+    }
+    throw std::runtime_error(std::string("suit no work") + suit);
 }
 
 inline static std::pair<int,bool> hand_value(const std::vector<uint8_t>&hand) {
@@ -228,7 +257,7 @@ inline static std::pair<Rational, action> expecti_max(std::vector<uint8_t> &hand
     return std::make_pair(payoffs[payoff_index], actions[payoff_index]);
 }
 
-int main() try {
+void blackjack_solver() try {
     std::vector<std::vector<action>> global_actions;
     std::vector<std::vector<Rational>> global_EVs;
     std::vector<std::vector<Rational>> global_probs;
@@ -295,13 +324,13 @@ int main() try {
             out << int(cards[0]) << " " << int(cards[1]) << " " << int(cards[2]) << " " << " " << action_to_str(action) << " " << ev << " " << prob << std::endl;
         }
     }
-    return 0;
+    return;
 } catch(std::exception&err) {
     std::cout << err.what() << std::endl;
-    return 0;
+    return;
 }
 
-int mains() {
+void blackjack_hand_solve() {
     std::cout << "how many cards do you have?" << std::endl;
     int num_our_cards;
     std::cin >> num_our_cards;
@@ -340,7 +369,7 @@ int mains() {
     }
     if(valid and not is_valid_card(dealer_card)) {
         std::cout << "your cards are not valid!" << std::endl;
-        return 1;
+        return;
     }
     
     deck cards(deck_size);
@@ -367,17 +396,463 @@ int mains() {
     ev.first.reduce();
     std::cout << action_to_str(ev.second) << " " << ev.first << " " << ev.first.toDouble() <<  " %" << std::endl;
     
-    return 0;
+    return;
 }
-int maintest() {
-    auto cards = deck({4,4,3,4,4,4,4,4,4,14});
-    std::vector<uint8_t> hand = {9, 9};
-    auto [hv,is] = hand_value(hand);
-    Rational stand_payoff = dealer_rollout(cards, 2, hv);
-    Rational stand_payoff2 = dealer_rollout<pull_random2>(cards, 2, hv);
-    stand_payoff.reduce();
-    stand_payoff2.reduce();
-    if(stand_payoff != stand_payoff2)
-        throw std::runtime_error("payoff1 wasnt the same for payoff2, wtf");
-    return 0;
+
+struct full_deck {
+    full_deck() {
+        for(auto& el : deck)
+            el.fill(1);
+    }
+    std::array<std::array<uint8_t, 13>, 4> deck;
+    struct index {
+        uint8_t suit:4;
+        uint8_t rank:4;
+        constexpr bool operator==(const index&other)const {
+            return suit == other.suit and rank == other.rank;
+        }
+    };
+    constexpr uint8_t& operator[](index i) {
+        return deck.at(i.suit).at(i.rank);
+    }
+    constexpr uint8_t operator[](index i) const {
+        return deck.at(i.suit).at(i.rank);
+    }
+    constexpr inline auto indices() const {
+        std::array<index, 13*4> idxs;
+        uint8_t i = 0;
+        for(uint8_t s = 0; s < 4; ++s) {
+            for(uint8_t r = 0; r < 13; ++r) {
+                idxs[i] = index{.suit=s, .rank=r};
+                i++;
+            }
+        }
+        return idxs;
+    }
+
+    struct pull {
+        static_vector<full_deck::index, 5> cards;
+    };
+    constexpr inline std::vector<pull> pull_random(int cards_to_pull) const {
+        std::vector<full_deck::index> available;
+        auto choose = [](std::uint64_t n, std::uint64_t k)-> std::uint64_t {
+            if (k > n) 
+                return 0;
+                if(n==47 and k == 1)
+                    return 47;
+                if(n==47 and k == 2)
+                    return 1'081;
+                if(n==47 and k == 3)
+                    return 16'215;
+                if(n==47 and k == 4)
+                    return 178'365;
+                if(n==47 and k == 5)
+                    return 2'598'960;
+
+            if (k > n - k) k = n - k;
+
+            std::uint64_t result = 1;
+
+            for (std::uint64_t i = 1; i <= k; ++i) {
+                result = (result * (n - k + i)) / i;
+            }
+
+            return result;
+        };
+
+        // Flatten deck into a list of actual cards present
+        for (uint8_t suit = 0; suit < n_suits; ++suit) {
+            for (uint8_t rank = 0; rank < n_ranks; ++rank) {
+                for (uint8_t count = 0; count < deck[suit][rank]; ++count) {
+                    available.push_back({suit, rank});
+                }
+            }
+        }
+
+        const std::size_t total_cards = available.size();
+
+        if (cards_to_pull > total_cards) {
+            return {};
+        }
+        const std::uint64_t total_combinations =
+            choose(total_cards, cards_to_pull);
+
+        std::vector<pull> result;
+        result.reserve(total_combinations);
+        std::vector<full_deck::index> current;
+        current.reserve(5);
+        
+        auto recurse =
+            [&](auto&& self,
+                std::size_t start,
+                std::size_t remaining) -> void {
+
+            if (remaining == 0) {
+                static_vector<full_deck::index, 5> static_current;
+                for(auto&c : current) {
+                    static_current.emplace_back(c);
+                }
+
+                result.emplace_back(pull{
+                    static_current
+                });
+                return;
+            }
+
+            for (std::size_t i = start; i <= available.size() - remaining; ++i) {
+
+                current.push_back(available[i]);
+
+                self(self, i + 1, remaining - 1);
+
+                current.pop_back();
+            }
+        };
+
+        recurse(recurse, 0, cards_to_pull);
+
+        return result;
+    }
+};
+
+using hand_t = static_vector<full_deck::index, 5>;
+enum class PokerHand { HighCard, Pair, TwoPair, ThreeOfAKind, Straight, Flush, FullHouse, FourOfAKind, StraightFlush, RoyalFlush };
+
+
+inline PokerHand evaluate_poker_hand_2(const hand_t& hand) {
+    if (hand.size() != 5) return PokerHand::HighCard;
+
+    uint8_t rank_counts[n_ranks]{}; 
+    uint8_t suit_counts[n_suits]{};
+    std::bitset<13> rank_mask{};
+    std::bitset<4> suit_mask{};
+
+    for (const auto& card : hand) {
+        rank_mask[card.rank] = true;
+        suit_mask[card.suit] = true;
+        rank_counts[card.rank]++;
+        suit_counts[card.suit]++;
+    }
+
+    bool is_flush = suit_mask.count() == 1;
+    bool is_straight = (rank_mask.to_ulong() >> std::countr_zero(rank_mask.to_ulong()) == 0b11111) | rank_mask.to_ulong() == 0b11110000000001;
+
+    if (is_straight && is_flush) {
+        return (rank_counts[0] && rank_counts[12]) ? PokerHand::RoyalFlush : PokerHand::StraightFlush;
+    }
+
+    int8_t pairs = 0;
+    bool three_of_a_kind = false;
+    bool four_of_a_kind = false;
+
+    for (std::size_t i = 0; i < n_ranks; ++i) {
+        if (rank_counts[i] == 2) pairs++;
+        else if (rank_counts[i] == 3) three_of_a_kind = true;
+        else if (rank_counts[i] == 4) four_of_a_kind = true;
+    }
+
+    if (four_of_a_kind) return PokerHand::FourOfAKind;
+    if (three_of_a_kind && pairs == 1) return PokerHand::FullHouse;
+    if (is_flush) return PokerHand::Flush;
+    if (is_straight) return PokerHand::Straight;
+    if (three_of_a_kind) return PokerHand::ThreeOfAKind;
+    if (pairs == 2) return PokerHand::TwoPair;
+    if (pairs == 1) return PokerHand::Pair;
+
+    return PokerHand::HighCard;
+}
+
+inline PokerHand evaluate_poker_hand_1(hand_t& hand) {
+    if (hand.size() < 5) return PokerHand::HighCard;
+
+    // Rank constants based on Ace-low (Ace = 0, 2 = 1, ..., 10 = 9, Jack = 10, Queen = 11, King = 12)
+    constexpr int ACE_RANK   = 0;
+    constexpr int NINE_RANK  = 9;
+    constexpr int JACK_RANK  = 10;
+    constexpr int KING_RANK  = 12;
+
+    std::ranges::sort(hand, [](const full_deck::index& a, const full_deck::index& b) {
+        return std::tie(a.rank, a.suit) < std::tie(b.rank, b.suit);
+    });
+
+    bool is_flush = true;
+    for (size_t i = 1; i < 5; ++i) {
+        if (hand[i].suit != hand[0].suit) {
+            is_flush = false;
+            break;
+        }
+    }
+
+    bool is_straight = false;
+    if (hand[4].rank - hand[0].rank == 4 && 
+        hand[1].rank != hand[0].rank && hand[2].rank != hand[1].rank && 
+        hand[3].rank != hand[2].rank) {
+        is_straight = true;
+    }
+    else if (hand[0].rank == ACE_RANK  && hand[1].rank == NINE_RANK && 
+             hand[2].rank == JACK_RANK && hand[3].rank == 11        && hand[4].rank == KING_RANK) {
+        is_straight = true;
+    }
+
+    if (is_straight && is_flush) {
+        return (hand[4].rank == KING_RANK && hand[0].rank == ACE_RANK) ? PokerHand::RoyalFlush : PokerHand::StraightFlush;
+    }
+
+    // 4. Check matching card patterns using sorted positions
+    // Four of a kind (AAAAB or BAAAA)
+    if ((hand[0].rank == hand[3].rank) || (hand[1].rank == hand[4].rank)) {
+        return PokerHand::FourOfAKind;
+    }
+    
+    // Full House (AAABB or BBBAA)
+    if ((hand[0].rank == hand[2].rank && hand[3].rank == hand[4].rank) ||
+        (hand[0].rank == hand[1].rank && hand[2].rank == hand[4].rank)) {
+        return PokerHand::FullHouse;
+    }
+
+    if (is_flush) return PokerHand::Flush;
+    if (is_straight) return PokerHand::Straight;
+
+    // Three of a kind (AAABC, bAAAc, bcAAA)
+    if ((hand[0].rank == hand[2].rank) || (hand[1].rank == hand[3].rank) || (hand[2].rank == hand[4].rank)) {
+        return PokerHand::ThreeOfAKind;
+    }
+
+    // Track pairs safely within bounds of the 5-card static_vector
+    int pair_count = 0;
+    bool has_jack_or_better_pair = false;
+    
+    for (size_t i = 0; i < 4; ++i) {
+        if (hand[i].rank == hand[i+1].rank) {
+            // Jacks or higher (J=10, Q=11, K=12). 
+            // Note: If Ace (0) counts as "Jacks or Better" in your rules, add `|| hand[i].rank == ACE_RANK`
+            if (hand[i].rank >= JACK_RANK || hand[i].rank == ACE_RANK) { 
+                has_jack_or_better_pair = true;
+            }
+
+            pair_count++;
+            i++; // Skip next card to avoid double counting triplets/quads incorrectly
+        }
+    }
+
+    if (pair_count == 2) return PokerHand::TwoPair;
+    if (pair_count == 1 && has_jack_or_better_pair) return PokerHand::Pair;
+
+    return PokerHand::HighCard;
+}
+
+inline long long video_poker_payout(const hand_t &hand) {
+    long long score{};
+    if(hand.size() == 5) {
+        auto copy{hand};
+        PokerHand hand_result = evaluate_poker_hand_2(copy);
+        switch (hand_result) {
+            case PokerHand::HighCard:
+                score -= 1;
+                break;
+            case PokerHand::Pair:
+                score += 0;
+                break;
+            case PokerHand::TwoPair:
+                score += 1;
+                break;
+            case PokerHand::ThreeOfAKind:
+                score += 2;
+                break;
+            case PokerHand::Straight:
+                score += 3;
+                break;
+            case PokerHand::Flush:
+                score += 4;
+                break;
+            case PokerHand::FullHouse:
+                score += 7;
+                break;
+            case PokerHand::FourOfAKind:
+                score += 24;
+                break;
+            case PokerHand::StraightFlush:
+                score += 39;
+                break;
+            case PokerHand::RoyalFlush:
+                score += 249;
+                break;
+        }
+    } else {
+        throw std::runtime_error("the thing was wrong");
+    }
+    return score;
+}
+
+inline Rational video_poker_pulls(hand_t &hand, full_deck &cards) {
+    long long acc_payoffs{}; 
+    if(hand.size() != 5) {
+        auto prev_size = hand.size();
+        auto pulls = cards.pull_random(5-prev_size);
+        for(auto&pull:pulls) {
+            for(auto&card:pull.cards)
+                hand.push_back(card);
+            auto sub_ev = video_poker_payout(hand);
+            for(auto&card:pull.cards)
+                hand.pop_back();
+            acc_payoffs += sub_ev;
+        }
+        return Rational(acc_payoffs,pulls.size(),true);
+    } else {
+        return Rational(video_poker_payout(hand), 1, true);
+    }
+}
+
+inline auto video_poker_best_response(hand_t&hand, full_deck cards) {
+    std::bitset<5> best_discard_set{};
+    Rational best_ev;
+    for(uint8_t decision_i = 0; decision_i <= 0b11111; ++decision_i) {
+        std::bitset<5> discard_set{decision_i};
+        // std::cout << discard_set << std::endl;
+        
+        auto copy{hand};
+        size_t num_discarded = 0;
+
+        for(int j = 4; j >= 0; --j) {
+            if(discard_set[4-j]) {
+                std::swap(copy[j], copy[copy.size()-1-num_discarded]);
+                num_discarded++;
+            }
+        }
+        for(size_t i = 0; i < num_discarded; ++i)
+            copy.pop_back();
+
+        auto sub_ev = video_poker_pulls(copy, cards);
+        // std::cout << discard_set << " " << sub_ev << std::endl;
+        if(decision_i == 0) {
+            best_ev = sub_ev;
+            // std::cout << best_discard_set << " " << best_ev << std::endl;
+        } else if (sub_ev > best_ev) {
+            best_discard_set = discard_set;
+            best_ev = sub_ev;
+            // std::cout << best_discard_set << " " << best_ev << std::endl;
+        }
+    }
+    return std::make_pair(best_ev, best_discard_set);
+}
+
+inline void video_poker_hand_solver() {
+    std::cout << "whats your hand, please use this format: ah 2s 2p 3c 4s" << std::endl;
+    
+    std::string c1, c2, c3, c4, c5;
+    std::cin >> c1 >> c2 >> c3 >> c4 >> c5;
+    char h1_rank;
+    char h1_suit;
+    char h2_rank;
+    char h2_suit;
+    char h3_rank;
+    char h3_suit;
+    char h4_rank;
+    char h4_suit;
+    char h5_rank;
+    char h5_suit;
+    h1_rank = c1[0];
+    h1_suit = c1[1];
+
+    h2_rank = c2[0];
+    h2_suit = c2[1];
+
+    h3_rank = c3[0];
+    h3_suit = c3[1];
+
+    h4_rank = c4[0];
+    h4_suit = c4[1];
+
+    h5_rank = c5[0];
+    h5_suit = c5[1];
+
+    hand_t hand;
+    hand.emplace_back(full_deck::index{
+        .suit = (uint8_t)suit_to_index(h1_suit), 
+        .rank=(uint8_t)card_to_index(h1_rank)
+    });
+    hand.emplace_back(full_deck::index{
+        .suit = (uint8_t)suit_to_index(h2_suit), 
+        .rank=(uint8_t)card_to_index(h2_rank)
+    });
+    hand.emplace_back(full_deck::index{
+        .suit = (uint8_t)suit_to_index(h3_suit), 
+        .rank=(uint8_t)card_to_index(h3_rank)
+    });
+    hand.emplace_back(full_deck::index{
+        .suit = (uint8_t)suit_to_index(h4_suit), 
+        .rank=(uint8_t)card_to_index(h4_rank)
+    });
+    hand.emplace_back(full_deck::index{
+        .suit = (uint8_t)suit_to_index(h5_suit), 
+        .rank=(uint8_t)card_to_index(h5_rank)
+    });
+    // std::cout << (int)hand[0].suit << "," << (int)hand[0].rank << " ";
+    // std::cout << (int)hand[1].suit << "," << (int)hand[1].rank << " ";
+    // std::cout << (int)hand[2].suit << "," << (int)hand[2].rank << " ";
+    // std::cout << (int)hand[3].suit << "," << (int)hand[3].rank << " ";
+    // std::cout << (int)hand[4].suit << "," << (int)hand[4].rank << std::endl;
+    full_deck cards;
+
+    for(auto&card:hand)
+        cards[card] -= 1;
+
+
+    // gemini gave me this prob for any given hand (orderless)
+    std::cout << "started calc'ing, short for calculator" << std::endl;
+    auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
+
+    std::cout << "best action: " << best_discard_set << "\tEV: " << best_ev << std::endl;
+}
+
+inline void video_poker_solver() {
+    Rational total_ev;
+    
+    for(size_t i = 0; i < n_ranks*n_suits; ++i) {
+        for(size_t ii = i + 1; ii < n_ranks*n_suits; ++ii) {
+            for(size_t iii = ii + 1; iii < n_ranks*n_suits; ++iii) {
+                for(size_t iv = iii + 1; iv < n_ranks*n_suits; ++iv) {
+                    for(size_t v = iv + 1; v < n_ranks*n_suits; ++v) {
+                        auto before = std::chrono::system_clock::now();
+                        hand_t hand;
+                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(i/n_ranks),.rank=(uint8_t)(i%n_ranks)    }); 
+                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(ii/n_ranks),.rank=(uint8_t)(ii%n_ranks)   }); 
+                        hand.emplace_back(full_deck::index{   .suit=(uint8_t)(iii/n_ranks),.rank=(uint8_t)(iii%n_ranks)  }); 
+                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(iv/n_ranks),.rank=(uint8_t)(iv%n_ranks)   }); 
+                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(v/n_ranks),.rank=(uint8_t)(v%n_ranks)    });
+                        // std::cout << (int)hand[0].suit << "," << (int)hand[0].rank << " ";
+                        // std::cout << (int)hand[1].suit << "," << (int)hand[1].rank << " ";
+                        // std::cout << (int)hand[2].suit << "," << (int)hand[2].rank << " ";
+                        // std::cout << (int)hand[3].suit << "," << (int)hand[3].rank << " ";
+                        // std::cout << (int)hand[4].suit << "," << (int)hand[4].rank << std::endl;
+                        full_deck cards;
+
+                        for(auto&card:hand)
+                            cards[card] -= 1;
+
+
+
+                        auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
+                        best_ev.reduce();
+                        
+                        auto after = std::chrono::system_clock::now();
+                        std::cout << best_discard_set << " " << best_ev << " time taken: " << std::chrono::duration<double, std::milli>(after - before).count() << std::endl;
+                        best_ev.m_denominator *= 2'598'960;
+                        total_ev += best_ev;
+                    }
+                    std::cout << "3" << std::endl;
+                }
+                std::cout << "2" << std::endl;
+            }
+            std::cout << "1" << std::endl;
+        }
+        std::cout << "0" << std::endl;
+    }
+    std::cout << "yay" << std::endl;
+    std::cout << total_ev << std::endl;
+}
+
+int main() {
+    video_poker_solver();
+    // video_poker_hand_solver();
 }

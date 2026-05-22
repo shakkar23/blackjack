@@ -9,12 +9,29 @@
 // using BigInt = bigint::bigint<bigint::BitWidth{128}, bigint::Signedness::Signed>;
 // using BiggerInt = bigint::bigint<bigint::BitWidth{128+8*4}, bigint::Signedness::Signed>;
 // using Rational = RationalT<BigInt, BiggerInt, BigInt::min(), BigInt::max()>;
+#define WIDE_INTEGER_HAS_LIMB_TYPE_UINT64
 #include <math/wide_integer/uintwide_t.h>
+namespace bigint{
+    using int128_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(128), uint64_t, void, true>;
+    using uint128_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(128), uint64_t>;
+    using int256_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(256), uint64_t, void, true>;
+    using uint256_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(256), uint64_t>;
+    using int512_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(512), uint64_t, void, true>;
+    using uint512_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(512), uint64_t>;
+    using int1024_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(1024), uint64_t, void, true>;
+    using uint1024_t = ::math::wide_integer::uintwide_t<static_cast<size_t>(1024), uint64_t>;
+};
+
 using Rational = RationalT<
 // int64_t,
 // __int128
-::math::wide_integer::int256_t,
-::math::wide_integer::int512_t
+::bigint::int256_t,
+::bigint::int512_t
+>;
+
+using FastRational = RationalT<
+int64_t,
+__int128
 >;
 
 struct deck {

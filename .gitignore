@@ -1,2 +1,5 @@
 build
 output*
+out
+buildrel
+venv
