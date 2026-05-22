@@ -807,49 +807,68 @@ inline void video_poker_hand_solver() {
 
 inline void video_poker_solver() {
     Rational total_ev;
-    
+    using payload_t = std::pair<std::array<size_t, 8>,Rational>;
+    // extra size_t's for getting rid of false sharing im a genius
+    std::vector<payload_t> work;
     for(size_t i = 0; i < n_ranks*n_suits; ++i) {
         for(size_t ii = i + 1; ii < n_ranks*n_suits; ++ii) {
             for(size_t iii = ii + 1; iii < n_ranks*n_suits; ++iii) {
                 for(size_t iv = iii + 1; iv < n_ranks*n_suits; ++iv) {
                     for(size_t v = iv + 1; v < n_ranks*n_suits; ++v) {
-                        auto before = std::chrono::system_clock::now();
-                        hand_t hand;
-                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(i/n_ranks),.rank=(uint8_t)(i%n_ranks)    }); 
-                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(ii/n_ranks),.rank=(uint8_t)(ii%n_ranks)   }); 
-                        hand.emplace_back(full_deck::index{   .suit=(uint8_t)(iii/n_ranks),.rank=(uint8_t)(iii%n_ranks)  }); 
-                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(iv/n_ranks),.rank=(uint8_t)(iv%n_ranks)   }); 
-                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(v/n_ranks),.rank=(uint8_t)(v%n_ranks)    });
-                        // std::cout << (int)hand[0].suit << "," << (int)hand[0].rank << " ";
-                        // std::cout << (int)hand[1].suit << "," << (int)hand[1].rank << " ";
-                        // std::cout << (int)hand[2].suit << "," << (int)hand[2].rank << " ";
-                        // std::cout << (int)hand[3].suit << "," << (int)hand[3].rank << " ";
-                        // std::cout << (int)hand[4].suit << "," << (int)hand[4].rank << std::endl;
-                        full_deck cards;
-
-                        for(auto&card:hand)
-                            cards[card] -= 1;
-
-
-
-                        auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
-                        best_ev.reduce();
-                        
-                        auto after = std::chrono::system_clock::now();
-                        std::cout << best_discard_set << " " << best_ev << " time taken: " << std::chrono::duration<double, std::milli>(after - before).count() << std::endl;
-                        best_ev.m_denominator *= 2'598'960;
-                        total_ev += best_ev;
+                        work.push_back({{i,ii,iii,iv,v,0,0,0}, Rational(0,1,true)});
                     }
-                    std::cout << "3" << std::endl;
                 }
-                std::cout << "2" << std::endl;
             }
-            std::cout << "1" << std::endl;
         }
-        std::cout << "0" << std::endl;
     }
-    std::cout << "yay" << std::endl;
-    std::cout << total_ev << std::endl;
+
+    auto fn = []( payload_t &Is_Rational) static {
+        auto &[Is, EV] = Is_Rational;
+        hand_t hand;
+        hand.emplace_back(full_deck::index{.suit=(uint8_t)(Is[0]/n_ranks),.rank=(uint8_t)(Is[0]%n_ranks)}); 
+        hand.emplace_back(full_deck::index{.suit=(uint8_t)(Is[1]/n_ranks),.rank=(uint8_t)(Is[1]%n_ranks)}); 
+        hand.emplace_back(full_deck::index{.suit=(uint8_t)(Is[2]/n_ranks),.rank=(uint8_t)(Is[2]%n_ranks)}); 
+        hand.emplace_back(full_deck::index{.suit=(uint8_t)(Is[3]/n_ranks),.rank=(uint8_t)(Is[3]%n_ranks)}); 
+        hand.emplace_back(full_deck::index{.suit=(uint8_t)(Is[4]/n_ranks),.rank=(uint8_t)(Is[4]%n_ranks)});
+
+        full_deck cards;
+
+        for(auto&card:hand)
+            cards[card] -= 1;
+
+
+
+        auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
+        best_ev.reduce();
+        std::cout << best_discard_set << " " << best_ev << std::endl;
+        
+        best_ev.m_denominator *= 2'598'960;
+        best_ev.reduce();
+        EV = best_ev;
+    };
+
+    std::vector<std::jthread> threads;
+    size_t n_threads = std::thread::hardware_concurrency();
+    for(size_t i = 0; i < n_threads; ++i) {
+        auto payload_step = work.size()/n_threads;
+        auto payload_size = payload_step;
+
+        if(i == n_threads - 1)
+            payload_size = work.size() - i*payload_step;
+
+        std::span<payload_t> payload(work.data()+i*(payload_step), payload_size);
+        threads.push_back(std::jthread([payload, fn]() {
+            for(auto& el:payload)
+                fn(el);
+        }));
+    }
+    for(size_t i = 0; i < n_threads; ++i) {
+        threads[i].join();
+    }
+    std::ofstream output_file("finished_data");
+    for(auto& el : work) {
+        output_file << el.second << std::endl;
+    }
 }
 
 int main() {

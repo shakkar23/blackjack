@@ -34,6 +34,11 @@ int64_t,
 __int128
 >;
 
+using FatRational = RationalT<
+::bigint::int512_t,
+::bigint::int1024_t
+>;
+
 struct deck {
     std::array<uint8_t, 10> cards;
     inline explicit deck(int num_decks) {
