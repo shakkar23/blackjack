@@ -1,5 +1,6 @@
 #include "deck.hpp"
 #include "static_vector.hpp"
+#include "avx_eval.hpp"
 
 #include <iostream>
 #include <iomanip>
@@ -12,6 +13,7 @@
 #include <thread>
 #include <cassert>
 #include <bitset>
+#include <ranges>
 
 constexpr int deck_size = 8;
 constexpr std::size_t n_ranks = 13;
@@ -84,6 +86,25 @@ inline static size_t suit_to_index(char suit) {
     }
     throw std::runtime_error(std::string("suit no work") + suit);
 }
+
+inline static char index_to_card(size_t index) {
+    static const char cards[] = {'a', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'j', 'q', 'k'};
+    
+    if (index >= sizeof(cards)) {
+        throw std::runtime_error("bad card index: " + std::to_string(index));
+    }
+    return cards[index];
+}
+
+inline static char index_to_suit(size_t index) {
+    static const char suits[] = {'s', 'c', 'h', 'd'};
+    
+    if (index >= sizeof(suits)) {
+        throw std::runtime_error("suit no work: " + std::to_string(index));
+    }
+    return suits[index];
+}
+
 
 inline static std::pair<int,bool> hand_value(const std::vector<uint8_t>&hand) {
     int total = 0;
@@ -535,7 +556,7 @@ inline PokerHand evaluate_poker_hand_2(const hand_t& hand) {
     }
 
     bool is_flush = suit_mask.count() == 1;
-    bool is_straight = (rank_mask.to_ulong() >> std::countr_zero(rank_mask.to_ulong()) == 0b11111) | rank_mask.to_ulong() == 0b11110000000001;
+    bool is_straight = (rank_mask.to_ulong() >> std::countr_zero(rank_mask.to_ulong()) == 0b11111) | (rank_mask.to_ulong() == 0b1111000000001);
 
     if (is_straight && is_flush) {
         return (rank_counts[0] && rank_counts[12]) ? PokerHand::RoyalFlush : PokerHand::StraightFlush;
@@ -641,43 +662,51 @@ inline PokerHand evaluate_poker_hand_1(hand_t& hand) {
     return PokerHand::HighCard;
 }
 
+inline long long video_poker_hand_to_score(PokerHand poker_hand) {
+    long long score{};
+    switch (poker_hand) {
+        case PokerHand::HighCard:
+            score = -1;
+            break;
+        case PokerHand::Pair:
+            score = 0;
+            break;
+        case PokerHand::TwoPair:
+            score = 1;
+            break;
+        case PokerHand::ThreeOfAKind:
+            score = 2;
+            break;
+        case PokerHand::Straight:
+            score = 3;
+            break;
+        case PokerHand::Flush:
+            score = 4;
+            break;
+        case PokerHand::FullHouse:
+            score = 7;
+            break;
+        case PokerHand::FourOfAKind:
+            score = 24;
+            break;
+        case PokerHand::StraightFlush:
+            score = 39;
+            break;
+        case PokerHand::RoyalFlush:
+            score = 249;
+            break;
+        default:
+            throw std::runtime_error("s");
+    }
+    return score;
+}
+
 inline long long video_poker_payout(const hand_t &hand) {
     long long score{};
     if(hand.size() == 5) {
         auto copy{hand};
         PokerHand hand_result = evaluate_poker_hand_2(copy);
-        switch (hand_result) {
-            case PokerHand::HighCard:
-                score -= 1;
-                break;
-            case PokerHand::Pair:
-                score += 0;
-                break;
-            case PokerHand::TwoPair:
-                score += 1;
-                break;
-            case PokerHand::ThreeOfAKind:
-                score += 2;
-                break;
-            case PokerHand::Straight:
-                score += 3;
-                break;
-            case PokerHand::Flush:
-                score += 4;
-                break;
-            case PokerHand::FullHouse:
-                score += 7;
-                break;
-            case PokerHand::FourOfAKind:
-                score += 24;
-                break;
-            case PokerHand::StraightFlush:
-                score += 39;
-                break;
-            case PokerHand::RoyalFlush:
-                score += 249;
-                break;
-        }
+        score = video_poker_hand_to_score(hand_result);
     } else {
         throw std::runtime_error("the thing was wrong");
     }
@@ -689,14 +718,29 @@ inline Rational video_poker_pulls(hand_t &hand, full_deck &cards) {
     if(hand.size() != 5) {
         auto prev_size = hand.size();
         auto pulls = cards.pull_random(5-prev_size);
-        for(auto&pull:pulls) {
-            for(auto&card:pull.cards)
-                hand.push_back(card);
-            auto sub_ev = video_poker_payout(hand);
-            for(auto&card:pull.cards)
-                hand.pop_back();
-            acc_payoffs += sub_ev;
+        thread_local static std::vector<HandBatch> batches;
+        batches.clear();
+        HandBatch batch;
+        for(size_t i{}; i < hand.size(); ++i) {
+            for(size_t o{}; o < 8; ++o) {
+                batch.ranks[i][o] = (PokerRank)((size_t)1 << (hand[i].rank*4));
+                batch.suits[i][o] = (PokerSuit)(1 << hand[i].suit);
+            }
         }
+        auto pull_size = pulls[0].cards.size();
+        for(const auto&pull: pulls | std::views::chunk(8)) {
+            for(size_t pull_i{}; pull_i < pull_size; ++pull_i) {
+                for(size_t hand_i{}; hand_i < pull.size(); ++hand_i) {
+                    batch.ranks[pull_i + prev_size][hand_i] = PokerRank((size_t)1 << (pull[hand_i].cards[pull_i].rank*4));
+                    batch.suits[pull_i + prev_size][hand_i] = PokerSuit(1 << (pull[hand_i].cards[pull_i].suit));
+                }
+            }
+            batches.push_back(batch);
+        }
+        acc_payoffs += evaluate_batches(
+            batches.size()*8,
+            batches.data()
+        );
         return Rational(acc_payoffs,pulls.size(),true);
     } else {
         return Rational(video_poker_payout(hand), 1, true);
@@ -807,6 +851,49 @@ inline void video_poker_hand_solver() {
 
 inline void video_poker_solver() {
     Rational total_ev;
+    
+    for(size_t i = 0; i < n_ranks*n_suits; ++i) {
+        for(size_t ii = i + 1; ii < n_ranks*n_suits; ++ii) {
+            for(size_t iii = ii + 1; iii < n_ranks*n_suits; ++iii) {
+                for(size_t iv = iii + 1; iv < n_ranks*n_suits; ++iv) {
+                    for(size_t v = iv + 1; v < n_ranks*n_suits; ++v) {
+                        auto before = std::chrono::system_clock::now();
+                        hand_t hand;
+                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(i/n_ranks),.rank=(uint8_t)(i%n_ranks)    }); 
+                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(ii/n_ranks),.rank=(uint8_t)(ii%n_ranks)   }); 
+                        hand.emplace_back(full_deck::index{   .suit=(uint8_t)(iii/n_ranks),.rank=(uint8_t)(iii%n_ranks)  }); 
+                        hand.emplace_back(full_deck::index{    .suit=(uint8_t)(iv/n_ranks),.rank=(uint8_t)(iv%n_ranks)   }); 
+                        hand.emplace_back(full_deck::index{     .suit=(uint8_t)(v/n_ranks),.rank=(uint8_t)(v%n_ranks)    });
+                        full_deck cards;
+
+                        for(auto&card:hand) {
+                            cards[card] -= 1;
+                        }
+                        auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
+                        
+                        best_ev.reduce();
+                        
+                        auto after = std::chrono::system_clock::now();
+                        best_ev.reduce();
+                        std::cout << best_discard_set << " " << best_ev << " time taken: " << std::chrono::duration<double, std::milli>(after - before).count() << std::endl;
+                        best_ev.m_denominator *= 2'598'960;
+                        total_ev += best_ev;
+                    }
+                    std::cout << "3" << std::endl;
+                }
+                std::cout << "2" << std::endl;
+            }
+            std::cout << "1" << std::endl;
+        }
+        std::cout << "0" << std::endl;
+    }
+    total_ev.reduce();
+    std::cout << "yay" << std::endl;
+    std::cout << total_ev << std::endl;
+}
+
+inline void video_poker_solver_parallel() {
+    Rational total_ev;
     using payload_t = std::pair<std::array<size_t, 8>,Rational>;
     // extra size_t's for getting rid of false sharing im a genius
     std::vector<payload_t> work;
@@ -839,11 +926,8 @@ inline void video_poker_solver() {
 
 
         auto [best_ev, best_discard_set] = video_poker_best_response(hand, cards);
-        best_ev.reduce();
-        std::cout << best_discard_set << " " << best_ev << std::endl;
         
         best_ev.m_denominator *= 2'598'960;
-        best_ev.reduce();
         EV = best_ev;
     };
 
@@ -858,8 +942,9 @@ inline void video_poker_solver() {
 
         std::span<payload_t> payload(work.data()+i*(payload_step), payload_size);
         threads.push_back(std::jthread([payload, fn]() {
-            for(auto& el:payload)
+            for(auto& el:payload){
                 fn(el);
+            }
         }));
     }
     for(size_t i = 0; i < n_threads; ++i) {
@@ -872,6 +957,7 @@ inline void video_poker_solver() {
 }
 
 int main() {
-    video_poker_solver();
+    video_poker_solver_parallel();
+    // video_poker_solver();
     // video_poker_hand_solver();
 }
