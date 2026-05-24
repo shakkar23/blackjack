@@ -721,6 +721,7 @@ inline Rational video_poker_pulls(hand_t &hand, full_deck &cards) {
         thread_local static std::vector<HandBatch> batches;
         batches.clear();
         HandBatch batch;
+        size_t hands{};
         for(size_t i{}; i < hand.size(); ++i) {
             for(size_t o{}; o < 8; ++o) {
                 batch.ranks[i][o] = (PokerRank)((size_t)1 << (hand[i].rank*4));
@@ -736,9 +737,10 @@ inline Rational video_poker_pulls(hand_t &hand, full_deck &cards) {
                 }
             }
             batches.push_back(batch);
+            hands+=pull.size();
         }
         acc_payoffs += evaluate_batches(
-            batches.size()*8,
+            hands,
             batches.data()
         );
         return Rational(acc_payoffs,pulls.size(),true);
